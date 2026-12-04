@@ -163,9 +163,11 @@ correctness problem.
 
 ### How the stores do it
 
-- **Memory**: one pass over every collection, **under the store's lock**. Other
-  threads wait for the whole sweep, so on a very large store run it off-peak or
-  often enough that each sweep is short.
+- **Memory**: pops its expiry queue up to the first live entry, under the
+  store's lock, so a sweep costs what it removes rather than what the store
+  holds. It rarely has much to do: every write already sweeps up to
+  `SweepBatch` expired entries on its way in (see
+  [stores.md](stores.md#expiry-without-a-timer)).
 - **File tree**: opens every entry file in every collection and deletes the
   expired ones. It is best-effort: a file that is locked, or already deleted by
   another process, is skipped and left for the next sweep rather than failing
