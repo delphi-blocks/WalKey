@@ -52,7 +52,52 @@ LStore := TKVMemoryStore.Create;
 ```
 
 `Count` is its own addition: how many entries are held, expired ones included
-until something reads or culls them.
+until something reads, culls or sweeps them.
+
+### Expiry without a timer
+
+Every entry with a TTL is also kept in an expiry queue, soonest first. Nothing
+watches the clock; the queue is what three things consult:
+
+- **A write sweeps.** On its way in, a write removes up to `SweepBatch`
+  expired entries (`KV_MEMORY_SWEEP_BATCH`, 16, by default) from the head of
+  the queue. A store that keeps being written to therefore keeps shedding what
+  expired, without anyone calling `Cull` - and since a write looks at no more
+  than that many items, its cost does not grow with the store. `SweepBatch :=
+  0` puts expiry back to purely lazy.
+- **`Cull` costs what it removes.** It pops the queue until the first live
+  entry, rather than walking every collection, so the lock is held for the
+  expired entries only.
+- **`MaxEntries` knows what to drop** (below).
+
+Overwriting a key leaves its old item in the queue. A popped item only counts
+while the key still expires at the instant it recorded, so a stale one is
+skipped; and once stale items have doubled the queue, it is rebuilt from the
+entries.
+
+### Capacity
+
+```pascal
+LCache := TKVMemoryStore.Create;
+LCache.MaxEntries := 50000;   // 0, the default, is no limit
+```
+
+A write of a **new** key into a full store first makes room, taking entries
+from the head of the expiry queue: expired ones first, then the live entry
+closest to expiring. That is the policy Redis calls `volatile-ttl`. Two
+rules make it safe to keep a cache and data that must not disappear in the
+same store:
+
+- **An entry without a TTL is never evicted.** When only such entries are
+  left, the write raises `EKVStoreError` and stores nothing - not even an empty
+  collection. Under a `TKVFallbackWrapper`, that is a failure like any other
+  and the write goes to the standby.
+- **Overwriting an existing key never needs room**, so it never raises.
+
+A live entry evicted is reported to watchers, since it went before its time;
+an expired one is not, any more than expiry is. `Evictions` counts the live
+ones. Lowering `MaxEntries` below what is held removes nothing at once: the
+next write of a new key brings the store back under the limit.
 
 ## TKVFileTreeStore
 
