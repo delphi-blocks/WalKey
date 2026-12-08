@@ -17,7 +17,8 @@ goes on underneath a KV interface, and WalKey sits above that line on purpose.
 | A narrow core interface lets the engine underneath be optimized | Same idea: methods are not added to `IKeyValue`, and extras live in separate capability interfaces found with `Supports` |
 | Values are opaque blobs the store never inspects | Values are opaque strings that nothing in the library parses, and `TKVEnvelope` escapes them so they stay opaque |
 | Key design is the schema; prefixes act as namespaces | Collections, plus the prefix-keys and prefix-collections wrappers |
-| TTL is an expiry policy, not a capacity policy on its own | TTL is uniform in `TKVEntry` and enforced in `TKVStoreBase`. `Cull` reclaims expired entries but does not bound memory |
+| TTL is an expiry policy, not a capacity policy on its own | TTL is uniform in `TKVEntry` and enforced in `TKVStoreBase`. The memory store keeps TTL entries in an expiry queue (a min-heap): every write sweeps up to `SweepBatch` expired entries, and `Cull` costs what it removes. Capacity is a separate setting, `MaxEntries` |
+| Capacity eviction policies (LRU, LFU, TTL-based such as Redis `volatile-ttl`) | The memory store's `MaxEntries` evicts expired entries first, then the live entry closest to expiring: `volatile-ttl`. An entry without a TTL is never evicted; when only those are left, the write raises `EKVStoreError` |
 | Writes that cannot be torn (copy-on-write, never overwriting in place) | The file store writes a temp file, then swaps it in with `MoveFileEx(..., MOVEFILE_REPLACE_EXISTING)` (`Source/WalKey.Stores.FileTree.pas`, `MoveOver`). A reader sees the old file or the new one, never half of one |
 | Per-record checksums: a corrupt record is detected and discarded | Each file records its own key, and a missing or corrupt key or expiry reads as a miss |
 | A cache in front of a store, and eviction | The near cache is cache-aside with invalidation driven by the watch. It evicts LRU in batches: sort by `LastUsed`, drop the oldest tenth (`TKVNearCacheWrapper.Evict`) |
@@ -46,9 +47,9 @@ goes on underneath a KV interface, and WalKey sits above that line on purpose.
    commit point, an acknowledged `Put` can be lost on power failure. That is a
    defensible choice (no sync is acceptable for caches), but `Docs/stores.md`
    should say so, or the store could take a sync option.
-5. **No capacity bound on the stores themselves.** Only the near cache has
-   `MaxEntries`. The memory store grows without limit, and expired entries
-   remain until they are read or `Cull` runs.
+5. **Capacity is bounded only in memory.** The memory store and the near cache
+   both have `MaxEntries`. The file tree store has no bound, and its expired
+   entries remain until they are read or `Cull` runs, which opens every file.
 6. **The consistency model is not stated.** NATS JetStream KV is a
    Raft-replicated stream: a CP store (consistent under partition) with
    linearizable writes. The near cache on top of it is deliberately eventual,
